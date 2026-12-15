@@ -1,0 +1,8 @@
+{
+  "name": "NutriMind V2",
+  "description": "AI-Powered Campus Nutrition Planner. Better food choices. A healthier you.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
