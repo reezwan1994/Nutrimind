@@ -1034,24 +1034,25 @@ export const SAMPLE_MESS_WEEK_MENU: Record<string, MessMenuDay> = {
   },
 };
 
-// Default User Profile matching the screenshot
+// Default clean student profile template (populated upon sign-up / Gmail sign-in / onboarding)
 export const DEFAULT_USER_PROFILE: UserProfile = {
-  id: 'usr_rahul_001',
-  name: 'Rahul Sharma',
-  email: 'rahul.nutrition@campus.edu',
-  age: 24,
-  sex: 'male',
-  height_cm: 175,
-  weight_kg: 70,
+  id: '',
+  name: '',
+  email: '',
+  role: 'student',
+  age: 22,
+  sex: 'prefer_not_to_say',
+  height_cm: 172,
+  weight_kg: 68,
   activity_level: 'moderately_active',
-  goal: 'build_muscle',
-  diet_preference: 'non_vegetarian',
+  goal: 'Build muscle / improve protein intake',
+  diet_preference: 'vegetarian',
   allergies: [],
   custom_allergies: [],
-  food_likes: ['eggs', 'paneer', 'chicken', 'fruits'],
-  food_dislikes: ['mushrooms', 'brinjal'],
-  budget_per_addon_inr: 30, // ₹10-20 or ₹20-50 range
-  onboarding_completed: true,
+  food_likes: ['paneer', 'dal', 'fruits'],
+  food_dislikes: [],
+  budget_per_addon_inr: 30,
+  onboarding_completed: false,
   created_at: '2026-10-01T08:00:00.000Z',
   updated_at: '2026-10-15T10:00:00.000Z',
 };

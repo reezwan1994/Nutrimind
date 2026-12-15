@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { auth } from './firebase';
+import { AuthView, AuthSuccessMeta } from './components/auth/AuthView';
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
-import { AuthView } from './components/auth/AuthView';
 import { OnboardingView } from './components/onboarding/OnboardingView';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { MealBuilderView } from './components/dailyplan/MealBuilderView';
@@ -28,14 +30,27 @@ import {
   saveMessMenu,
   saveStoreItems,
   saveUserProfile,
+  saveWaterLogs,
   setActiveAuthUser,
   subscribeToStorage,
   AuthUser,
 } from './services/storageService';
+import {
+  deleteLoggedMealFromFirestore,
+  loadLoggedMealsFromFirestore,
+  loadUserProfileFromFirestore,
+  loadWaterLogsFromFirestore,
+  saveLoggedMealToFirestore,
+  saveUserProfileToFirestore,
+} from './services/firestoreSyncService';
 import { calculateDailyTargets } from './utils/nutritionCalculator';
+import { DEFAULT_USER_PROFILE } from './data/mockData';
 
 export default function App() {
-  // Persistence state
+  const [authReady, setAuthReady] = useState(false);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+  const bearerTokenRef = useRef<string | null>(null);
+
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getActiveAuthUser());
   const [userProfile, setUserProfile] = useState<UserProfile>(() => getSavedUserProfile());
   const [messMenu, setMessMenu] = useState<Record<string, MessMenuDay>>(() => getSavedMessMenu());
@@ -45,14 +60,15 @@ export default function App() {
     getSavedFoodMappings()
   );
 
-  // Active navigation view
   const [currentView, setCurrentView] = useState<string>('dashboard');
   const [viewParams, setViewParams] = useState<any>({});
-
-  // Active campus date (defaults to 2026-10-16 for rich demo timeline or user selection)
   const [selectedDate, setSelectedDate] = useState<string>('2026-10-16');
 
-  // Storage subscriber for instantaneous reactivity
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  // Storage subscriber for instantaneous local reactivity
   useEffect(() => {
     const unsubscribe = subscribeToStorage(() => {
       setAuthUser(getActiveAuthUser());
@@ -65,64 +81,284 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Compute calculated nutrition targets from current profile
+  // Auth Readiness Gate: sync Firebase Google Auth + Express session cookie
+  useEffect(() => {
+    let mounted = true;
+    let firstFirebaseEvent = true;
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!mounted) return;
+
+      if (fbUser) {
+        try {
+          const email = fbUser.email?.trim() || '';
+          const fallbackName =
+            fbUser.displayName?.trim() || (email ? email.split('@')[0] : 'Campus Student');
+
+          const nextAuth: AuthUser = {
+            uid: fbUser.uid,
+            email,
+            displayName: fallbackName,
+            role: 'student',
+            authProvider: 'google',
+          };
+
+          const existingCloudProfile = await loadUserProfileFromFirestore(fbUser.uid);
+          if (!mounted) return;
+
+          if (existingCloudProfile) {
+            const resolvedName = existingCloudProfile.name?.trim() || fallbackName;
+            const syncedAuth: AuthUser = { ...nextAuth, displayName: resolvedName };
+            setActiveAuthUser(syncedAuth);
+            setAuthUser(syncedAuth);
+            const normalizedProfile: UserProfile = {
+              ...existingCloudProfile,
+              id: fbUser.uid,
+              name: resolvedName,
+              email: existingCloudProfile.email || email,
+              role: 'student',
+            };
+            saveUserProfile(normalizedProfile);
+            setUserProfile(normalizedProfile);
+
+            const [cloudMeals, cloudWaterLogs] = await Promise.all([
+              loadLoggedMealsFromFirestore(fbUser.uid),
+              loadWaterLogsFromFirestore(fbUser.uid),
+            ]);
+            if (!mounted) return;
+            saveLoggedMeals(cloudMeals);
+            setLoggedMeals(cloudMeals);
+            if (cloudWaterLogs.length > 0) {
+              saveWaterLogs(cloudWaterLogs);
+            }
+          } else {
+            const now = new Date().toISOString();
+            const initialProfile: UserProfile = {
+              ...DEFAULT_USER_PROFILE,
+              id: fbUser.uid,
+              name: fallbackName,
+              email,
+              role: 'student',
+              onboarding_completed: false,
+              created_at: now,
+              updated_at: now,
+            };
+            setActiveAuthUser(nextAuth);
+            setAuthUser(nextAuth);
+            saveUserProfile(initialProfile);
+            setUserProfile(initialProfile);
+            await saveUserProfileToFirestore(fbUser.uid, initialProfile);
+          }
+        } catch (err) {
+          if (mounted) {
+            setFatalError(err instanceof Error ? err : new Error(String(err)));
+          }
+        } finally {
+          if (mounted) setAuthReady(true);
+        }
+        return;
+      }
+
+      // No Firebase user: check server session cookie on initial mount
+      if (firstFirebaseEvent) {
+        firstFirebaseEvent = false;
+        try {
+          const res = await fetch('/api/auth/me', {
+            method: 'GET',
+            credentials: 'include',
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (mounted && data?.success && data?.user) {
+              if (data.token) {
+                bearerTokenRef.current = data.token;
+              }
+              const srvUser: AuthUser = {
+                uid: data.user.uid,
+                email: data.user.email,
+                displayName: data.user.displayName,
+                role: 'student',
+                studentRollNo: data.user.studentRollNo,
+                authProvider: 'password',
+              };
+              setActiveAuthUser(srvUser);
+              setAuthUser(srvUser);
+              const mergedProfile: UserProfile = {
+                ...DEFAULT_USER_PROFILE,
+                ...(data.user.profile || {}),
+                id: srvUser.uid,
+                name: srvUser.displayName,
+                email: srvUser.email,
+                role: 'student',
+              };
+              saveUserProfile(mergedProfile);
+              setUserProfile(mergedProfile);
+              if (mounted) setAuthReady(true);
+              return;
+            }
+          }
+        } catch {
+          // ignore network errors during boot check
+        }
+
+        // Not authenticated via Firebase or server cookie
+        if (mounted) {
+          setActiveAuthUser(null);
+          setAuthUser(null);
+          setAuthReady(true);
+        }
+      }
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
   const dailyTargets = useMemo(() => {
     return calculateDailyTargets(userProfile);
   }, [userProfile]);
 
-  // Auth success handler - strictly synchronizes the user's entered name across the app
-  const handleAuthSuccess = (user: AuthUser, isNewUser?: boolean) => {
+  const handleAuthSuccess = (user: AuthUser, meta?: AuthSuccessMeta) => {
+    if (meta?.bearerToken) {
+      bearerTokenRef.current = meta.bearerToken;
+    }
+
     setAuthUser(user);
-    const updatedProfile: UserProfile = {
-      ...userProfile,
-      id: user.uid,
-      name: user.displayName.trim(),
-      email: user.email.trim(),
-      role: 'student',
-      onboarding_completed: isNewUser ? false : true,
-    };
-    setUserProfile(updatedProfile);
-    saveUserProfile(updatedProfile);
+    if (user.authProvider === 'password') {
+      const mergedProfile: UserProfile = {
+        ...DEFAULT_USER_PROFILE,
+        ...(meta?.serverProfile || {}),
+        id: user.uid,
+        name: user.displayName.trim(),
+        email: user.email.trim(),
+        role: 'student',
+        onboarding_completed: meta?.isNewUser
+          ? false
+          : Boolean(meta?.serverProfile?.onboarding_completed),
+      };
+      setUserProfile(mergedProfile);
+      saveUserProfile(mergedProfile);
+    }
     setCurrentView('dashboard');
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    bearerTokenRef.current = null;
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+      });
+    } catch {
+      // ignore
+    }
+    try {
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
+    } catch {
+      // ignore
+    }
     setActiveAuthUser(null);
     setAuthUser(null);
     setCurrentView('dashboard');
   };
 
-  const handleUpdateProfile = (updated: UserProfile) => {
-    setUserProfile(updated);
-    saveUserProfile(updated);
-    if (authUser && updated.name && authUser.displayName !== updated.name.trim()) {
+  const handleUpdateProfile = async (updated: UserProfile) => {
+    const cleanName = updated.name?.trim() || authUser?.displayName || 'Student';
+    const cleanProfile: UserProfile = {
+      ...updated,
+      name: cleanName,
+      email: updated.email?.trim() || authUser?.email || '',
+      role: 'student',
+    };
+
+    setUserProfile(cleanProfile);
+    saveUserProfile(cleanProfile);
+
+    if (authUser && authUser.displayName !== cleanName) {
       const updatedAuth: AuthUser = {
         ...authUser,
-        displayName: updated.name.trim(),
-        email: updated.email?.trim() || authUser.email,
+        displayName: cleanName,
+        email: cleanProfile.email || authUser.email,
       };
       setActiveAuthUser(updatedAuth);
       setAuthUser(updatedAuth);
     }
+
+    // Persist to Firestore when signed in via Google/Firebase
+    if (auth.currentUser) {
+      try {
+        await saveUserProfileToFirestore(
+          auth.currentUser.uid,
+          cleanProfile,
+          authUser?.studentRollNo
+        );
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    } else if (authUser?.authProvider === 'password') {
+      // Persist to backend user store for email/password students
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (bearerTokenRef.current) {
+          headers.Authorization = `Bearer ${bearerTokenRef.current}`;
+        }
+        await fetch('/api/auth/profile', {
+          method: 'PUT',
+          headers,
+          credentials: 'include',
+          body: JSON.stringify({ profile: cleanProfile }),
+        });
+      } catch (err) {
+        console.error('Failed saving profile to server:', err);
+      }
+    }
   };
 
-  const handleSaveMeal = (meal: LoggedMeal) => {
-    const existingIndex = loggedMeals.findIndex((m) => m.id === meal.id);
+  const handleSaveMeal = async (meal: LoggedMeal) => {
+    const scopedMeal: LoggedMeal = {
+      ...meal,
+      user_id: authUser?.uid || meal.user_id,
+    };
+    const existingIndex = loggedMeals.findIndex((m) => m.id === scopedMeal.id);
     let updated: LoggedMeal[];
     if (existingIndex >= 0) {
       updated = [...loggedMeals];
-      updated[existingIndex] = meal;
+      updated[existingIndex] = scopedMeal;
     } else {
-      updated = [meal, ...loggedMeals];
+      updated = [scopedMeal, ...loggedMeals];
     }
     setLoggedMeals(updated);
     saveLoggedMeals(updated);
+
+    if (auth.currentUser) {
+      try {
+        await saveLoggedMealToFirestore(auth.currentUser.uid, scopedMeal);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
   };
 
-  const handleDeleteMeal = (mealId: string) => {
+  const handleDeleteMeal = async (mealId: string) => {
     const updated = loggedMeals.filter((m) => m.id !== mealId);
     setLoggedMeals(updated);
     saveLoggedMeals(updated);
+
+    if (auth.currentUser) {
+      try {
+        await deleteLoggedMealFromFirestore(auth.currentUser.uid, mealId);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
   };
 
   const handleAddStoreItem = (item: FoodItem) => {
@@ -159,19 +395,28 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // If not authenticated, render Login/Sign Up view
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-emerald-100 via-green-100 to-teal-100 flex items-center justify-center">
+        <div className="bg-white/90 px-6 py-4 rounded-2xl shadow-md border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center gap-2.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
+          Loading NutriMind...
+        </div>
+      </div>
+    );
+  }
+
   if (!authUser) {
     return <AuthView onAuthSuccess={handleAuthSuccess} />;
   }
 
-  // If student user has not completed onboarding, show onboarding
   if (!userProfile.onboarding_completed) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-emerald-100 via-green-100 to-teal-100 py-8">
         <OnboardingView
           initialProfile={userProfile}
-          onComplete={(updated) => {
-            handleUpdateProfile(updated);
+          onComplete={async (updated) => {
+            await handleUpdateProfile(updated);
             setCurrentView('dashboard');
           }}
         />
@@ -206,7 +451,6 @@ export default function App() {
         />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto pb-24 md:pb-12">
-
           {currentView === 'dashboard' && (
             <DashboardView
               userProfile={userProfile}

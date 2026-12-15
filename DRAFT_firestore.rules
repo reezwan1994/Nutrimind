@@ -1,0 +1,252 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 254 && email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 100));
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'name', 'email', 'role', 'age', 'sex',
+          'height_cm', 'weight_kg', 'activity_level', 'goal',
+          'diet_preference', 'allergies', 'food_likes', 'food_dislikes',
+          'budget_per_addon_inr', 'onboarding_completed', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'studentRollNo', 'age', 'sex',
+          'height_cm', 'weight_kg', 'activity_level', 'goal', 'diet_preference',
+          'allergies', 'custom_allergies', 'food_likes', 'food_dislikes',
+          'budget_per_addon_inr', 'custom_calorie_target', 'custom_protein_target',
+          'custom_carbs_target', 'custom_fat_target', 'water_intake_target_glasses',
+          'onboarding_completed', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidEmail(data.email)
+        && data.role == 'student'
+        && (!('studentRollNo' in data) || (data.studentRollNo is string && data.studentRollNo.size() <= 40))
+        && data.age is number && data.age >= 13 && data.age <= 100
+        && data.sex in ['male', 'female', 'prefer_not_to_say']
+        && data.height_cm is number && data.height_cm >= 80 && data.height_cm <= 260
+        && data.weight_kg is number && data.weight_kg >= 25 && data.weight_kg <= 300
+        && data.activity_level in ['sedentary', 'lightly_active', 'moderately_active', 'very_active']
+        && data.goal is string && data.goal.size() >= 1 && data.goal.size() <= 300
+        && data.diet_preference in ['vegetarian', 'non_vegetarian', 'eggetarian']
+        && isBoundedStringList(data.allergies, 20)
+        && (!('custom_allergies' in data) || isBoundedStringList(data.custom_allergies, 20))
+        && isBoundedStringList(data.food_likes, 30)
+        && isBoundedStringList(data.food_dislikes, 30)
+        && data.budget_per_addon_inr is number && data.budget_per_addon_inr >= 0 && data.budget_per_addon_inr <= 5000
+        && (!('custom_calorie_target' in data) || (data.custom_calorie_target is number && data.custom_calorie_target >= 500 && data.custom_calorie_target <= 10000))
+        && (!('custom_protein_target' in data) || (data.custom_protein_target is number && data.custom_protein_target >= 10 && data.custom_protein_target <= 500))
+        && (!('custom_carbs_target' in data) || (data.custom_carbs_target is number && data.custom_carbs_target >= 0 && data.custom_carbs_target <= 1500))
+        && (!('custom_fat_target' in data) || (data.custom_fat_target is number && data.custom_fat_target >= 0 && data.custom_fat_target <= 500))
+        && (!('water_intake_target_glasses' in data) || (data.water_intake_target_glasses is number && data.water_intake_target_glasses >= 1 && data.water_intake_target_glasses <= 40))
+        && data.onboarding_completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLoggedMeal(data, userId, mealId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'date', 'mealCategory', 'messBaseName', 'foods',
+          'totalCalories', 'totalProtein', 'totalCarbs', 'totalFat', 'totalFibre',
+          'additionalCostInr', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'date', 'mealCategory', 'messBaseName', 'foods',
+          'totalCalories', 'totalProtein', 'totalCarbs', 'totalFat', 'totalFibre',
+          'additionalCostInr', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == mealId
+        && isValidId(data.userId) && data.userId == request.auth.uid && data.userId == userId
+        && isValidDateStr(data.date)
+        && data.mealCategory is string && data.mealCategory.size() >= 1 && data.mealCategory.size() <= 50
+        && data.messBaseName is string && data.messBaseName.size() <= 150
+        && data.foods is list && data.foods.size() <= 40 && (data.foods.size() == 0 || data.foods[0] is map)
+        && data.totalCalories is number && data.totalCalories >= 0 && data.totalCalories <= 10000
+        && data.totalProtein is number && data.totalProtein >= 0 && data.totalProtein <= 1000
+        && data.totalCarbs is number && data.totalCarbs >= 0 && data.totalCarbs <= 2000
+        && data.totalFat is number && data.totalFat >= 0 && data.totalFat <= 1000
+        && data.totalFibre is number && data.totalFibre >= 0 && data.totalFibre <= 500
+        && data.additionalCostInr is number && data.additionalCostInr >= 0 && data.additionalCostInr <= 50000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWaterLog(data, userId, logId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'date', 'time', 'amountMl', 'glasses', 'containerType', 'label', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'date', 'time', 'amountMl', 'glasses', 'containerType', 'label', 'createdAt'
+        ])
+        && isValidId(data.id) && data.id == logId
+        && isValidId(data.userId) && data.userId == request.auth.uid && data.userId == userId
+        && isValidDateStr(data.date)
+        && data.time is string && data.time.size() >= 1 && data.time.size() <= 20
+        && data.amountMl is number && data.amountMl >= 1 && data.amountMl <= 5000
+        && data.glasses is number && data.glasses >= 0 && data.glasses <= 30
+        && data.containerType in ['Glass', 'Bottle', 'Shaker', 'Flask', 'Custom']
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated to Owner) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Profile & Preferences
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'email', 'studentRollNo', 'age', 'sex', 'height_cm', 'weight_kg',
+            'activity_level', 'goal', 'diet_preference', 'allergies', 'custom_allergies',
+            'food_likes', 'food_dislikes', 'budget_per_addon_inr', 'onboarding_completed', 'updatedAt'
+          ])
+          ||
+          // Action: Update Custom Nutrition / Hydration Targets
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'goal', 'custom_calorie_target', 'custom_protein_target', 'custom_carbs_target',
+            'custom_fat_target', 'water_intake_target_glasses', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      // --- Subcollection: /users/{userId}/meals/{mealId} (Master Gate) ---
+      match /meals/{mealId} {
+        allow get: if isValidId(userId)
+          && isValidId(mealId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(mealId)
+          && isOwner(userId)
+          && isValidLoggedMeal(incoming(), userId, mealId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(mealId)
+          && isOwner(userId)
+          && isValidLoggedMeal(incoming(), userId, mealId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid
+          && (
+            // Action: Edit Meal Entry
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'mealCategory', 'messBaseName', 'foods',
+              'totalCalories', 'totalProtein', 'totalCarbs', 'totalFat', 'totalFibre',
+              'additionalCostInr', 'notes', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(mealId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // --- Subcollection: /users/{userId}/waterLogs/{logId} (Master Gate) ---
+      match /waterLogs/{logId} {
+        allow get: if isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && isValidWaterLog(incoming(), userId, logId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(logId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+  }
+}

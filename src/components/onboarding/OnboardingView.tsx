@@ -97,7 +97,25 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     setCustomAllergies(customAllergies.filter((a) => a !== item));
   };
 
+  const [nameError, setNameError] = useState('');
+
+  const handleNextStep = () => {
+    if (!name.trim()) {
+      setNameError('Please enter your full name.');
+      return;
+    }
+    setNameError('');
+    setStep(2);
+  };
+
   const handleFinish = () => {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      setNameError('Please enter your full name.');
+      setStep(1);
+      return;
+    }
+
     const finalBudget =
       budgetOption === -1 && customBudget ? parseInt(customBudget, 10) || 30 : budgetOption;
 
@@ -112,7 +130,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
     const updated: UserProfile = {
       ...initialProfile,
-      name,
+      name: cleanName,
       age: Number(age),
       sex,
       height_cm: Number(heightCm),
@@ -144,13 +162,13 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
   return (
     <div className="max-w-4xl mx-auto py-8 px-4 sm:px-6">
-      {/* Top Header matching screenshot */}
+      {/* Top Header */}
       <div className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-3">
           {step === 2 ? (
             <button
               onClick={() => setStep(1)}
-              className="p-2 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors"
+              className="p-2 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -158,7 +176,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             onCancel && (
               <button
                 onClick={onCancel}
-                className="p-2 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors"
+                className="p-2 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
@@ -166,7 +184,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           )}
           <div>
             <h1 className="text-2xl font-black text-slate-900 tracking-tight">
-              Create Your Profile
+              {initialProfile.onboarding_completed ? 'Edit Your Profile' : 'Create Your Profile'}
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Tell us a little about yourself so we can give you personalized meal recommendations.
@@ -189,12 +207,33 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
       {step === 1 ? (
         <div className="space-y-8 animate-in fade-in">
           {/* Section: Basic Information */}
-          <div className="bg-white rounded-2xl p-6 sm:p-7 border border-slate-200/80 shadow-2xs">
-            <div className="flex items-center gap-2 mb-4">
+          <div className="bg-white rounded-2xl p-6 sm:p-7 border border-slate-200/80 shadow-2xs space-y-4">
+            <div className="flex items-center gap-2">
               <span className="text-lg">👤</span>
               <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
                 Basic Information
               </h2>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                Full Name <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                placeholder="Enter your full name"
+                value={name}
+                maxLength={120}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (nameError && e.target.value.trim()) setNameError('');
+                }}
+                required
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+              />
+              {nameError && (
+                <p className="text-xs font-semibold text-red-600 mt-1.5">{nameError}</p>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -424,7 +463,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           {/* Next Button */}
           <div className="flex justify-end">
             <button
-              onClick={() => setStep(2)}
+              type="button"
+              onClick={handleNextStep}
               className="bg-orange-500 hover:bg-orange-600 text-white font-bold px-8 py-3.5 rounded-xl shadow-md shadow-orange-500/20 flex items-center gap-2 transition-all cursor-pointer"
             >
               <span>Next</span>

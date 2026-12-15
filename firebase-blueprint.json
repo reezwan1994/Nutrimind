@@ -1,0 +1,333 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated student nutrition profile, physical attributes, dietary restrictions, and calorie/macro targets.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Student full display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified student email address.",
+          "minLength": 3,
+          "maxLength": 254,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Fixed application role.",
+          "enum": ["student"]
+        },
+        "studentRollNo": {
+          "type": "string",
+          "description": "Optional campus roll number or student ID.",
+          "maxLength": 40
+        },
+        "age": {
+          "type": "number",
+          "description": "Student age in years (16-80)."
+        },
+        "sex": {
+          "type": "string",
+          "description": "Sex used for Mifflin-St Jeor BMR estimation.",
+          "enum": ["male", "female", "prefer_not_to_say"]
+        },
+        "height_cm": {
+          "type": "number",
+          "description": "Height in centimeters."
+        },
+        "weight_kg": {
+          "type": "number",
+          "description": "Weight in kilograms."
+        },
+        "activity_level": {
+          "type": "string",
+          "description": "Weekly physical activity tier.",
+          "enum": ["sedentary", "lightly_active", "moderately_active", "very_active"]
+        },
+        "goal": {
+          "type": "string",
+          "description": "Student fitness or nutrition goal.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "diet_preference": {
+          "type": "string",
+          "description": "Dietary preference filter.",
+          "enum": ["vegetarian", "non_vegetarian", "eggetarian"]
+        },
+        "allergies": {
+          "type": "array",
+          "description": "Selected standard allergen exclusions (max 20)."
+        },
+        "custom_allergies": {
+          "type": "array",
+          "description": "Custom user-entered foods to avoid (max 20)."
+        },
+        "food_likes": {
+          "type": "array",
+          "description": "Preferred foods (max 30)."
+        },
+        "food_dislikes": {
+          "type": "array",
+          "description": "Disliked foods (max 30)."
+        },
+        "budget_per_addon_inr": {
+          "type": "number",
+          "description": "Per-meal canteen add-on budget in INR."
+        },
+        "custom_calorie_target": {
+          "type": "number",
+          "description": "Optional custom daily calorie target."
+        },
+        "custom_protein_target": {
+          "type": "number",
+          "description": "Optional custom daily protein target in grams."
+        },
+        "custom_carbs_target": {
+          "type": "number",
+          "description": "Optional custom daily carbohydrate target in grams."
+        },
+        "custom_fat_target": {
+          "type": "number",
+          "description": "Optional custom daily fat target in grams."
+        },
+        "water_intake_target_glasses": {
+          "type": "number",
+          "description": "Optional daily hydration goal in 250ml glasses."
+        },
+        "onboarding_completed": {
+          "type": "boolean",
+          "description": "Whether initial profile onboarding has been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "role",
+        "age",
+        "sex",
+        "height_cm",
+        "weight_kg",
+        "activity_level",
+        "goal",
+        "diet_preference",
+        "allergies",
+        "food_likes",
+        "food_dislikes",
+        "budget_per_addon_inr",
+        "onboarding_completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LoggedMeal": {
+      "title": "LoggedMeal",
+      "description": "A student's logged campus mess and canteen meal entry for a specific date.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique meal log identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "ISO date string YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "mealCategory": {
+          "type": "string",
+          "description": "Meal slot name (e.g. Breakfast, Lunch, Snacks, Dinner, Post-Workout).",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "messBaseName": {
+          "type": "string",
+          "description": "Display name of the mess base meal.",
+          "maxLength": 150
+        },
+        "foods": {
+          "type": "array",
+          "description": "Consumed food items in this meal (max 40)."
+        },
+        "totalCalories": {
+          "type": "number",
+          "description": "Summed meal calories (kcal)."
+        },
+        "totalProtein": {
+          "type": "number",
+          "description": "Summed meal protein (g)."
+        },
+        "totalCarbs": {
+          "type": "number",
+          "description": "Summed meal carbohydrates (g)."
+        },
+        "totalFat": {
+          "type": "number",
+          "description": "Summed meal fat (g)."
+        },
+        "totalFibre": {
+          "type": "number",
+          "description": "Summed meal dietary fibre (g)."
+        },
+        "additionalCostInr": {
+          "type": "number",
+          "description": "Total canteen/store add-on cost in INR."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional meal notes.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of meal creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of meal update."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "date",
+        "mealCategory",
+        "messBaseName",
+        "foods",
+        "totalCalories",
+        "totalProtein",
+        "totalCarbs",
+        "totalFat",
+        "totalFibre",
+        "additionalCostInr",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WaterLog": {
+      "title": "WaterLog",
+      "description": "Individual hydration log entry for a student.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique hydration log identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "ISO date string YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "time": {
+          "type": "string",
+          "description": "Formatted local time label.",
+          "maxLength": 20
+        },
+        "amountMl": {
+          "type": "number",
+          "description": "Water volume in milliliters."
+        },
+        "glasses": {
+          "type": "number",
+          "description": "Equivalent 250ml glasses."
+        },
+        "containerType": {
+          "type": "string",
+          "description": "Container type.",
+          "enum": ["Glass", "Bottle", "Shaker", "Flask", "Custom"]
+        },
+        "label": {
+          "type": "string",
+          "description": "Descriptive label for the hydration event.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of log creation."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "date",
+        "time",
+        "amountMl",
+        "glasses",
+        "containerType",
+        "label",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private student nutrition profile document, strictly accessible only to the owning authenticated student."
+    },
+    "/users/{userId}/meals/{mealId}": {
+      "schema": {
+        "$ref": "#/entities/LoggedMeal"
+      },
+      "description": "Subcollection of logged meals belonging to the parent student user."
+    },
+    "/users/{userId}/waterLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/WaterLog"
+      },
+      "description": "Subcollection of hydration log entries belonging to the parent student user."
+    }
+  }
+}

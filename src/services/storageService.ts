@@ -7,11 +7,15 @@ import {
 } from '../types/nutrition';
 import {
   DEFAULT_USER_PROFILE,
-  INITIAL_LOGGED_MEALS,
   SAMPLE_FOOD_ITEMS,
   SAMPLE_MESS_WEEK_MENU,
   INITIAL_FOOD_MAPPINGS,
 } from '../data/mockData';
+import { auth } from '../firebase';
+import {
+  saveWaterLogToFirestore,
+  deleteWaterLogFromFirestore,
+} from './firestoreSyncService';
 
 const STORAGE_KEYS = {
   USER_PROFILE: 'nutrimind_user_profile',
@@ -19,13 +23,11 @@ const STORAGE_KEYS = {
   MESS_MENU: 'nutrimind_mess_menu',
   LOGGED_MEALS: 'nutrimind_logged_meals',
   FOOD_MAPPINGS: 'nutrimind_food_mappings',
-  FIREBASE_CONFIG: 'nutrimind_firebase_config',
   AUTH_STATE: 'nutrimind_auth_user',
   WATER_INTAKE: 'nutrimind_water_intake',
   WATER_LOGS: 'nutrimind_water_logs',
   CUSTOM_SERVING_SIZES: 'nutrimind_custom_serving_sizes',
   CUSTOM_MEALS: 'nutrimind_custom_meals',
-  REGISTERED_ACCOUNTS: 'nutrimind_registered_students',
 };
 
 // Simple event emitter for reactive updates
@@ -171,7 +173,7 @@ export function getSavedLoggedMeals(): LoggedMeal[] {
   } catch (e) {
     console.error('Error reading logged meals:', e);
   }
-  return INITIAL_LOGGED_MEALS;
+  return [];
 }
 
 export function saveLoggedMeals(meals: LoggedMeal[]): void {
@@ -231,13 +233,11 @@ export function saveFoodMappings(mappings: FoodMappingItem[]): void {
 }
 
 /**
- * Reset Demo Data
+ * Reset Campus Mess & Canteen Catalog to Default Sample Data
  */
-export function resetDemoData(): void {
-  localStorage.setItem(STORAGE_KEYS.USER_PROFILE, JSON.stringify(DEFAULT_USER_PROFILE));
+export function resetCatalogData(): void {
   localStorage.setItem(STORAGE_KEYS.STORE_ITEMS, JSON.stringify(SAMPLE_FOOD_ITEMS));
   localStorage.setItem(STORAGE_KEYS.MESS_MENU, JSON.stringify(SAMPLE_MESS_WEEK_MENU));
-  localStorage.setItem(STORAGE_KEYS.LOGGED_MEALS, JSON.stringify(INITIAL_LOGGED_MEALS));
   localStorage.setItem(STORAGE_KEYS.FOOD_MAPPINGS, JSON.stringify(INITIAL_FOOD_MAPPINGS));
   notifyListeners();
 }
@@ -250,7 +250,7 @@ export interface AuthUser {
   displayName: string;
   role: UserRole;
   studentRollNo?: string;
-  isDemo?: boolean;
+  authProvider?: 'google' | 'password';
 }
 
 export function getActiveAuthUser(): AuthUser | null {
@@ -270,82 +270,36 @@ export function getActiveAuthUser(): AuthUser | null {
 export function setActiveAuthUser(user: AuthUser | null): void {
   try {
     if (user) {
+      const prevRaw = localStorage.getItem(STORAGE_KEYS.AUTH_STATE);
+      const prevAuth = prevRaw ? JSON.parse(prevRaw) : null;
+      const isDifferentUser = prevAuth && prevAuth.uid && prevAuth.uid !== user.uid;
+
       localStorage.setItem(STORAGE_KEYS.AUTH_STATE, JSON.stringify(user));
-      // Authoritative synchronization: immediately update userProfile in localStorage so name is NEVER conflicting
+
+      if (isDifferentUser) {
+        localStorage.removeItem(STORAGE_KEYS.LOGGED_MEALS);
+        localStorage.removeItem(STORAGE_KEYS.WATER_LOGS);
+        localStorage.removeItem(STORAGE_KEYS.WATER_INTAKE);
+      }
+
       const rawProf = localStorage.getItem(STORAGE_KEYS.USER_PROFILE);
-      let profile: UserProfile = rawProf ? JSON.parse(rawProf) : { ...DEFAULT_USER_PROFILE };
+      let profile: UserProfile =
+        !isDifferentUser && rawProf ? JSON.parse(rawProf) : { ...DEFAULT_USER_PROFILE };
       profile.id = user.uid;
       profile.name = user.displayName.trim();
       profile.email = user.email.trim();
+      profile.role = 'student';
       localStorage.setItem(STORAGE_KEYS.USER_PROFILE, JSON.stringify(profile));
     } else {
       localStorage.removeItem(STORAGE_KEYS.AUTH_STATE);
+      localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
+      localStorage.removeItem(STORAGE_KEYS.LOGGED_MEALS);
+      localStorage.removeItem(STORAGE_KEYS.WATER_LOGS);
+      localStorage.removeItem(STORAGE_KEYS.WATER_INTAKE);
     }
     notifyListeners();
   } catch (e) {
     console.error('Error saving auth state:', e);
-  }
-}
-
-export interface RegisteredAccount {
-  email: string;
-  name: string;
-  rollNo?: string;
-}
-
-export function getRegisteredAccount(email: string): RegisteredAccount | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.REGISTERED_ACCOUNTS);
-    if (raw) {
-      const map: Record<string, RegisteredAccount> = JSON.parse(raw);
-      return map[email.trim().toLowerCase()] || null;
-    }
-  } catch (e) {
-    console.error('Error reading registered accounts:', e);
-  }
-  return null;
-}
-
-export function saveRegisteredAccount(account: RegisteredAccount): void {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.REGISTERED_ACCOUNTS);
-    const map: Record<string, RegisteredAccount> = raw ? JSON.parse(raw) : {};
-    map[account.email.trim().toLowerCase()] = {
-      email: account.email.trim().toLowerCase(),
-      name: account.name.trim(),
-      rollNo: account.rollNo?.trim(),
-    };
-    localStorage.setItem(STORAGE_KEYS.REGISTERED_ACCOUNTS, JSON.stringify(map));
-  } catch (e) {
-    console.error('Error saving registered account:', e);
-  }
-}
-
-export interface FirebaseClientConfig {
-  apiKey?: string;
-  authDomain?: string;
-  projectId?: string;
-  storageBucket?: string;
-  messagingSenderId?: string;
-  appId?: string;
-}
-
-export function getSavedFirebaseConfig(): FirebaseClientConfig | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.FIREBASE_CONFIG);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
-    console.error('Error reading firebase config:', e);
-  }
-  return null;
-}
-
-export function saveFirebaseConfig(config: FirebaseClientConfig): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.FIREBASE_CONFIG, JSON.stringify(config));
-    notifyListeners();
-  } catch (e) {
-    console.error('Error saving firebase config:', e);
   }
 }
 
@@ -482,6 +436,12 @@ export function addWaterLog(
   const totalGlasses = Math.round(totalMl / 250);
   setWaterGlassesForDate(entry.date, totalGlasses);
 
+  if (auth.currentUser) {
+    saveWaterLogToFirestore(auth.currentUser.uid, newLog).catch((err) => {
+      console.error('Water log Firestore sync failed:', err);
+    });
+  }
+
   return newLog;
 }
 
@@ -496,6 +456,12 @@ export function deleteWaterLog(id: string): void {
     const totalMl = remainingForDate.reduce((sum, l) => sum + l.amountMl, 0);
     const totalGlasses = Math.round(totalMl / 250);
     setWaterGlassesForDate(target.date, totalGlasses);
+  }
+
+  if (auth.currentUser) {
+    deleteWaterLogFromFirestore(auth.currentUser.uid, id).catch((err) => {
+      console.error('Water log Firestore delete failed:', err);
+    });
   }
 }
 

@@ -1,6 +1,8 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
@@ -12,6 +14,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '10mb' }));
 
 // Initialize GoogleGenAI SDK server-side
@@ -124,6 +127,349 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxRetries = 2, time
     releaseGeminiSlot();
   }
 }
+
+/**
+ * Student Authentication & Account Persistence (.data/users.json)
+ */
+const DATA_DIR = path.join(__dirname, '.data');
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const SESSION_COOKIE_NAME = 'nutrimind_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+interface StoredUserRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'student';
+  studentRollNo?: string;
+  passwordSalt: string;
+  passwordHash: string;
+  profile?: Record<string, any>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function readUsersMap(): Record<string, StoredUserRecord> {
+  ensureDataDir();
+  if (!fs.existsSync(USERS_FILE)) {
+    return {};
+  }
+  try {
+    const raw = fs.readFileSync(USERS_FILE, 'utf8');
+    return JSON.parse(raw) || {};
+  } catch (err) {
+    console.error('Failed reading users store:', err);
+    return {};
+  }
+}
+
+function writeUsersMap(users: Record<string, StoredUserRecord>): void {
+  ensureDataDir();
+  fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf8');
+}
+
+function hashPassword(password: string, salt?: string): { salt: string; hash: string } {
+  const actualSalt = salt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, actualSalt, 64).toString('hex');
+  return { salt: actualSalt, hash: derived };
+}
+
+function verifyPassword(password: string, salt: string, expectedHash: string): boolean {
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  const expectedBuf = Buffer.from(expectedHash, 'hex');
+  if (derivedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+}
+
+function signSessionToken(payload: { uid: string; email: string; exp: number }): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySessionToken(token: string): { uid: string; email: string; exp: number } | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!payload?.uid || !payload?.email || typeof payload.exp !== 'number' || payload.exp < Date.now()) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (!cookieHeader) return map;
+  cookieHeader.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      map[k] = decodeURIComponent(v);
+    }
+  });
+  return map;
+}
+
+function isSecureRequest(req: express.Request): boolean {
+  return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    'SameSite=None',
+    'Partitioned',
+  ];
+  if (isSecureRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    'SameSite=None',
+    'Partitioned',
+  ];
+  if (isSecureRequest(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function extractRequestToken(req: express.Request): { token: string; source: 'bearer' | 'cookie' } | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return { token: bearer, source: 'bearer' };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return { token: cookies[SESSION_COOKIE_NAME], source: 'cookie' };
+  }
+  return null;
+}
+
+function isSameOriginOrXhr(req: express.Request): boolean {
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizePublicUser(user: StoredUserRecord) {
+  return {
+    uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
+    role: 'student' as const,
+    studentRollNo: user.studentRollNo,
+    authProvider: 'password' as const,
+    profile: user.profile || null,
+  };
+}
+
+app.post('/api/auth/register', (req, res) => {
+  const { email, password, displayName, studentRollNo } = req.body || {};
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const cleanName = typeof displayName === 'string' ? displayName.trim() : '';
+  const cleanRollNo = typeof studentRollNo === 'string' ? studentRollNo.trim() : undefined;
+
+  if (!cleanEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+  }
+  if (!cleanName || cleanName.length < 1 || cleanName.length > 120) {
+    return res.status(400).json({ success: false, error: 'Please enter your full name (1-120 characters).' });
+  }
+  if (typeof password !== 'string' || password.length < 6 || password.length > 128) {
+    return res.status(400).json({ success: false, error: 'Password must be between 6 and 128 characters.' });
+  }
+
+  const users = readUsersMap();
+  if (users[cleanEmail]) {
+    return res.status(409).json({
+      success: false,
+      error: 'An account with this email already exists. Please sign in instead.',
+    });
+  }
+
+  const now = new Date().toISOString();
+  const uid = `std_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const { salt, hash } = hashPassword(password);
+
+  const record: StoredUserRecord = {
+    uid,
+    email: cleanEmail,
+    displayName: cleanName,
+    role: 'student',
+    studentRollNo: cleanRollNo || undefined,
+    passwordSalt: salt,
+    passwordHash: hash,
+    profile: {
+      id: uid,
+      name: cleanName,
+      email: cleanEmail,
+      role: 'student',
+      studentRollNo: cleanRollNo || undefined,
+      onboarding_completed: false,
+      created_at: now,
+      updated_at: now,
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  users[cleanEmail] = record;
+  writeUsersMap(users);
+
+  const token = signSessionToken({ uid: record.uid, email: record.email, exp: Date.now() + SESSION_TTL_MS });
+  setSessionCookie(req, res, token);
+
+  return res.status(201).json({
+    success: true,
+    token,
+    user: sanitizePublicUser(record),
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+
+  if (!cleanEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid email address.' });
+  }
+  if (typeof password !== 'string' || password.length < 1) {
+    return res.status(400).json({ success: false, error: 'Please enter your password.' });
+  }
+
+  const users = readUsersMap();
+  const record = users[cleanEmail];
+  if (!record || !verifyPassword(password, record.passwordSalt, record.passwordHash)) {
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid email or password. Please check your credentials or create an account.',
+    });
+  }
+
+  const token = signSessionToken({ uid: record.uid, email: record.email, exp: Date.now() + SESSION_TTL_MS });
+  setSessionCookie(req, res, token);
+
+  return res.json({
+    success: true,
+    token,
+    user: sanitizePublicUser(record),
+  });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const extracted = extractRequestToken(req);
+  if (!extracted) {
+    return res.status(401).json({ success: false, error: 'Not authenticated.' });
+  }
+  const session = verifySessionToken(extracted.token);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'Session expired or invalid.' });
+  }
+
+  const users = readUsersMap();
+  const record = users[session.email];
+  if (!record || record.uid !== session.uid) {
+    return res.status(401).json({ success: false, error: 'Account not found.' });
+  }
+
+  return res.json({
+    success: true,
+    token: extracted.token,
+    user: sanitizePublicUser(record),
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  return res.json({ success: true });
+});
+
+app.put('/api/auth/profile', (req, res) => {
+  const extracted = extractRequestToken(req);
+  if (!extracted) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+  if (extracted.source === 'cookie' && !isSameOriginOrXhr(req)) {
+    return res.status(403).json({ success: false, error: 'Forbidden request origin.' });
+  }
+  const session = verifySessionToken(extracted.token);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'Invalid or expired session.' });
+  }
+
+  const users = readUsersMap();
+  const record = users[session.email];
+  if (!record || record.uid !== session.uid) {
+    return res.status(404).json({ success: false, error: 'Account not found.' });
+  }
+
+  const incomingProfile = req.body?.profile;
+  if (!incomingProfile || typeof incomingProfile !== 'object') {
+    return res.status(400).json({ success: false, error: 'Profile payload is required.' });
+  }
+
+  const nextName =
+    typeof incomingProfile.name === 'string' && incomingProfile.name.trim()
+      ? incomingProfile.name.trim().slice(0, 120)
+      : record.displayName;
+
+  const now = new Date().toISOString();
+  record.displayName = nextName;
+  record.profile = {
+    ...incomingProfile,
+    id: record.uid,
+    email: record.email,
+    name: nextName,
+    role: 'student',
+    updated_at: now,
+  };
+  record.updatedAt = now;
+
+  users[session.email] = record;
+  writeUsersMap(users);
+
+  return res.json({
+    success: true,
+    user: sanitizePublicUser(record),
+  });
+});
 
 /**
  * Health & Config Status endpoint

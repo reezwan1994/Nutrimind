@@ -1,21 +1,15 @@
 import React, { useState } from 'react';
 import {
-  Settings,
-  Shield,
   Database,
   RefreshCw,
   FileDown,
   Check,
-  AlertCircle,
-  Key,
+  ShieldCheck,
 } from 'lucide-react';
 import { DailyTargets, MessMenuDay, UserProfile } from '../../types/nutrition';
 import {
   AuthUser,
-  FirebaseClientConfig,
-  getSavedFirebaseConfig,
-  resetDemoData,
-  saveFirebaseConfig,
+  resetCatalogData,
 } from '../../services/storageService';
 import { downloadMealPlanPdf } from '../../utils/pdfExport';
 
@@ -34,7 +28,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   messMenu,
   authUser,
   onUpdateProfile,
-  onNavigate,
 }) => {
   const [customCal, setCustomCal] = useState<number>(
     userProfile.custom_calorie_target || dailyTargets.calories
@@ -49,14 +42,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     userProfile.custom_fat_target || dailyTargets.fat_g
   );
   const [savedTargetsMsg, setSavedTargetsMsg] = useState(false);
-
-  // Firebase Config State
-  const initialFb = getSavedFirebaseConfig() || {};
-  const [apiKey, setApiKey] = useState(initialFb.apiKey || '');
-  const [authDomain, setAuthDomain] = useState(initialFb.authDomain || '');
-  const [projectId, setProjectId] = useState(initialFb.projectId || '');
-  const [appId, setAppId] = useState(initialFb.appId || '');
-  const [firebaseSavedMsg, setFirebaseSavedMsg] = useState(false);
+  const [catalogResetMsg, setCatalogResetMsg] = useState(false);
 
   const handleSaveCustomTargets = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,29 +69,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTimeout(() => setSavedTargetsMsg(false), 2000);
   };
 
-  const handleSaveFirebaseConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    const config: FirebaseClientConfig = {
-      apiKey: apiKey.trim(),
-      authDomain: authDomain.trim(),
-      projectId: projectId.trim(),
-      appId: appId.trim(),
-    };
-    saveFirebaseConfig(config);
-    setFirebaseSavedMsg(true);
-    setTimeout(() => setFirebaseSavedMsg(false), 2000);
-  };
-
-  const handleResetData = () => {
-    if (
-      window.confirm(
-        'Are you sure you want to reset all demo meals, store items, and menus to default sample data?'
-      )
-    ) {
-      resetDemoData();
-      alert('Demo data has been reset to defaults.');
-      window.location.reload();
-    }
+  const handleResetCatalog = () => {
+    resetCatalogData();
+    setCatalogResetMsg(true);
+    setTimeout(() => setCatalogResetMsg(false), 2500);
   };
 
   const handleDownloadPlanPdf = () => {
@@ -121,7 +88,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           Application Settings & Services
         </h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Manage nutrition target overrides, Firebase integrations, and reports.
+          Manage nutrition target overrides, connected account persistence, and PDF reports.
         </p>
       </div>
 
@@ -218,93 +185,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </form>
       </div>
 
-      {/* Firebase Configuration & Status */}
-      <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-2xs space-y-5">
-        <div className="flex items-center justify-between">
+      {/* Connected Account & Cloud Sync Info (no manual credential entry UI) */}
+      <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-2xs space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <Database className="w-5 h-5 text-orange-500" />
+            <Database className="w-5 h-5 text-emerald-600" />
             <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-              Firebase Configuration & Persistence Mode
+              Account & Cloud Persistence
             </h2>
           </div>
-          <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
-            {apiKey ? 'Firebase Client Configured' : 'Demo Mode (Offline Persistence Active)'}
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            {authUser?.authProvider === 'google'
+              ? 'Gmail & Cloud Firestore Connected'
+              : 'Verified Student Account Session'}
           </span>
         </div>
 
         <p className="text-xs text-slate-600 leading-relaxed">
-          {apiKey
-            ? 'Firebase credentials configured for production accounts and Firestore collections.'
-            : 'Firebase is currently running in zero-latency Demo Mode with local persistent storage. All calculations, meal history, and menus are saved persistently in your browser session. To connect your cloud Firebase instance, enter your credentials below.'}
+          {authUser?.authProvider === 'google'
+            ? `Signed in via Google (${authUser.email}). Your student profile, nutrition targets, meals, and hydration logs sync securely with Cloud Firestore.`
+            : `Signed in as ${authUser?.email || userProfile.email}. Your account credentials and nutrition profile are securely persisted on the NutriMind server.`}
         </p>
-
-        <form onSubmit={handleSaveFirebaseConfig} className="space-y-3 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">API Key</label>
-              <input
-                type="text"
-                placeholder="AIzaSy..."
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-[11px]"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">Project ID</label>
-              <input
-                type="text"
-                placeholder="nutrimind-app"
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-[11px]"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">Auth Domain</label>
-              <input
-                type="text"
-                placeholder="nutrimind-app.firebaseapp.com"
-                value={authDomain}
-                onChange={(e) => setAuthDomain(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-[11px]"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">App ID</label>
-              <input
-                type="text"
-                placeholder="1:123456789:web:abcdef..."
-                value={appId}
-                onChange={(e) => setAppId(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono text-[11px]"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 pt-2">
-            <button
-              type="submit"
-              className="bg-slate-900 hover:bg-slate-800 text-white font-bold px-5 py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
-            >
-              Save Firebase Keys
-            </button>
-            {firebaseSavedMsg && (
-              <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
-                <Check className="w-4 h-4" /> Firebase Keys Saved!
-              </span>
-            )}
-          </div>
-        </form>
       </div>
 
-      {/* Reports & Demo Data Controls */}
+      {/* Reports & Catalog Controls */}
       <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-2xs space-y-4">
         <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-          PDF Downloads & Data Reset
+          PDF Downloads & Mess Catalog Controls
         </h2>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -314,17 +222,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="flex items-center gap-2 bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 font-bold px-4 py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
           >
             <FileDown className="w-4 h-4 text-orange-600" />
-            <span>Download Today's Meal Plan PDF</span>
+            <span>Download Today&apos;s Meal Plan PDF</span>
           </button>
 
           <button
             type="button"
-            onClick={handleResetData}
-            className="flex items-center gap-2 bg-slate-50 hover:bg-red-50 text-slate-700 hover:text-red-700 border border-slate-200 font-bold px-4 py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
+            onClick={handleResetCatalog}
+            className="flex items-center gap-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold px-4 py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
           >
             <RefreshCw className="w-4 h-4 text-slate-500" />
-            <span>Reset Demo Data to Initial State</span>
+            <span>Restore Default Mess & Canteen Catalog</span>
           </button>
+
+          {catalogResetMsg && (
+            <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
+              <Check className="w-4 h-4" /> Catalog Restored!
+            </span>
+          )}
         </div>
       </div>
     </div>

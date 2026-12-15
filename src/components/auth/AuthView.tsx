@@ -10,25 +10,26 @@ import {
   Sparkles,
   GraduationCap,
   CheckCircle2,
-  ChevronRight,
-  BadgeCheck,
+  Loader2,
 } from 'lucide-react';
-import {
-  AuthUser,
-  setActiveAuthUser,
-  getRegisteredAccount,
-  saveRegisteredAccount,
-} from '../../services/storageService';
+import { signInWithPopup } from 'firebase/auth';
+import { auth, googleProvider } from '../../firebase';
+import { AuthUser, setActiveAuthUser } from '../../services/storageService';
+import { UserProfile } from '../../types/nutrition';
+
+export interface AuthSuccessMeta {
+  isNewUser?: boolean;
+  bearerToken?: string;
+  serverProfile?: Partial<UserProfile> | null;
+}
 
 interface AuthViewProps {
-  onAuthSuccess: (user: AuthUser, isNewUser?: boolean) => void;
+  onAuthSuccess: (user: AuthUser, meta?: AuthSuccessMeta) => void;
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
-  // Mode: Sign In vs Sign Up
   const [isSignUp, setIsSignUp] = useState(false);
 
-  // Form states - clean defaults
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -36,19 +37,54 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
-  // When switching between Sign In and Sign Up, reset error
   const handleToggleMode = (signUp: boolean) => {
     setIsSignUp(signUp);
     setError('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleGoogleLogin = async () => {
+    setError('');
+    setGoogleLoading(true);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const fbUser = result.user;
+      const resolvedEmail = fbUser.email?.trim() || '';
+      const resolvedName =
+        fbUser.displayName?.trim() ||
+        (resolvedEmail ? resolvedEmail.split('@')[0] : 'Campus Student');
+
+      const authUser: AuthUser = {
+        uid: fbUser.uid,
+        email: resolvedEmail,
+        displayName: resolvedName,
+        role: 'student',
+        authProvider: 'google',
+      };
+
+      setActiveAuthUser(authUser);
+      onAuthSuccess(authUser, { isNewUser: false });
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('Google sign-in popup was closed before completing.');
+      } else if (code === 'auth/popup-blocked') {
+        setError('Popup was blocked by your browser. Please allow popups for this site and try again.');
+      } else {
+        setError(err?.message || 'Unable to sign in with Gmail right now. Please try again.');
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    const cleanEmail = email.trim();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
       setError('Please enter a valid student email address.');
       return;
     }
@@ -64,58 +100,56 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
     }
 
     setLoading(true);
-    setTimeout(() => {
-      setLoading(false);
+    try {
+      const endpoint = isSignUp ? '/api/auth/register' : '/api/auth/login';
+      const payload = isSignUp
+        ? {
+            email: cleanEmail,
+            password,
+            displayName: name.trim(),
+            studentRollNo: rollNo.trim() || undefined,
+          }
+        : {
+            email: cleanEmail,
+            password,
+          };
 
-      let resolvedName = name.trim();
-      let resolvedRollNo = rollNo.trim() || undefined;
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
 
-      if (isSignUp) {
-        // Save to registered accounts dictionary
-        saveRegisteredAccount({
-          email: cleanEmail,
-          name: resolvedName,
-          rollNo: resolvedRollNo,
-        });
-      } else {
-        // Signing in: Look up registered account by email first
-        const existing = getRegisteredAccount(cleanEmail);
-        if (existing && existing.name) {
-          resolvedName = existing.name;
-          resolvedRollNo = existing.rollNo || resolvedRollNo;
-        } else if (!resolvedName) {
-          // If no name entered and no registered record, derive from email name prefix
-          const handle = cleanEmail.split('@')[0];
-          resolvedName = handle.charAt(0).toUpperCase() + handle.slice(1);
-        }
+      const data = await response.json();
+      if (!response.ok || !data?.success || !data?.user) {
+        setError(data?.error || 'Authentication failed. Please check your credentials.');
+        return;
       }
 
-      const user: AuthUser = {
-        uid: 'std_' + Math.random().toString(36).substring(2, 9),
-        email: cleanEmail,
-        displayName: resolvedName,
+      const authUser: AuthUser = {
+        uid: data.user.uid,
+        email: data.user.email,
+        displayName: data.user.displayName,
         role: 'student',
-        studentRollNo: resolvedRollNo,
-        isDemo: false,
+        studentRollNo: data.user.studentRollNo,
+        authProvider: 'password',
       };
 
-      setActiveAuthUser(user);
-      onAuthSuccess(user, isSignUp);
-    }, 300);
-  };
-
-  // Demo Sign-in for Student (Rahul Sharma Demo)
-  const handleDemoStudentSignIn = () => {
-    const studentUser: AuthUser = {
-      uid: 'usr_student_rahul',
-      email: 'rahul.demo@campus.edu',
-      displayName: 'Rahul Sharma',
-      role: 'student',
-      studentRollNo: 'B22CS042',
-      isDemo: true,
-    };
-    setActiveAuthUser(studentUser);
-    onAuthSuccess(studentUser, false);
+      setActiveAuthUser(authUser);
+      onAuthSuccess(authUser, {
+        isNewUser: isSignUp,
+        bearerToken: data.token,
+        serverProfile: data.user.profile || null,
+      });
+    } catch {
+      setError('Unable to reach the authentication server. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -135,15 +169,11 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                     NutriMind
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
                   </h1>
-                  <p className="text-xs font-semibold text-slate-400">Campus Nutrition & Mess Intelligence</p>
+                  <p className="text-xs font-semibold text-slate-400">
+                    Campus Nutrition & Mess Intelligence
+                  </p>
                 </div>
               </div>
-
-              {/* Status Badge */}
-              <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-[11px] font-bold text-emerald-700 border border-emerald-200/60">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                System Online
-              </span>
             </div>
 
             {/* Student Portal Welcome Banner */}
@@ -155,8 +185,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                 </span>
                 <span>
                   {isSignUp
-                    ? 'Enter your name and campus details to personalize your daily mess & nutrition plan.'
-                    : 'Log in to view your personalized daily nutrition targets and campus mess schedule.'}
+                    ? 'Enter your name and campus details, or sign in instantly with your Gmail account.'
+                    : 'Sign in with your Gmail account or registered student email and password.'}
                 </span>
               </div>
             </div>
@@ -166,6 +196,52 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                 {error}
               </div>
             )}
+
+            {/* Gmail / Google Sign-In */}
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={googleLoading || loading}
+              className="w-full py-3 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold text-sm shadow-2xs transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-60"
+            >
+              {googleLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                  <span>Connecting with Gmail...</span>
+                </>
+              ) : (
+                <>
+                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.3 0 6.08-1.09 8.11-2.96l-3.88-3.05c-1.08.72-2.46 1.15-4.23 1.15-3.26 0-6.02-2.2-7-5.16H1.01v3.14C3.05 21.17 7.21 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5 13.98c-.25-.72-.39-1.49-.39-2.28 0-.79.14-1.56.39-2.28V6.28H1.01A11.97 11.97 0 0 0 0 11.7c0 1.94.46 3.77 1.01 5.42L5 13.98Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.76c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.83 1.01 6.28l3.99 3.14c.98-2.96 3.74-4.66 7-4.66Z"
+                    />
+                  </svg>
+                  <span>Continue with Gmail</span>
+                </>
+              )}
+            </button>
+
+            <div className="relative my-5 text-center">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-slate-200"></div>
+              </div>
+              <span className="relative bg-white px-3 text-[11px] font-bold text-slate-400 uppercase tracking-widest">
+                Or use email & password
+              </span>
+            </div>
 
             {/* Credentials Form */}
             <form onSubmit={handleSubmit} className="space-y-3.5">
@@ -177,10 +253,11 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. Reezwan / Your Full Name"
+                      placeholder="Enter your full name"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       required={isSignUp}
+                      maxLength={120}
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all font-medium"
                     />
                   </div>
@@ -191,9 +268,10 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. M25MSA055 / B22CS042"
+                      placeholder="e.g. M25MSA055"
                       value={rollNo}
                       onChange={(e) => setRollNo(e.target.value)}
+                      maxLength={40}
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all font-medium"
                     />
                   </div>
@@ -202,16 +280,17 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Campus Student Email
+                  Student Email
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                   <input
                     type="email"
-                    placeholder="e.g. m25msa055@iitj.ac.in"
+                    placeholder="you@campus.edu"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
+                    maxLength={254}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all font-medium"
                   />
                 </div>
@@ -222,11 +301,9 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                   <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                     Password
                   </label>
-                  {!isSignUp && (
-                    <span className="text-[11px] font-medium text-slate-400">
-                      Minimum 6 characters
-                    </span>
-                  )}
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Minimum 6 characters
+                  </span>
                 </div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -236,12 +313,15 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
+                    minLength={6}
+                    maxLength={128}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-11 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all font-medium"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -250,11 +330,14 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
 
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full font-bold py-3 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-600/25"
+                disabled={loading || googleLoading}
+                className="w-full font-bold py-3 px-4 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-600/25 disabled:opacity-60"
               >
                 {loading ? (
-                  <span>Authenticating...</span>
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Authenticating...</span>
+                  </>
                 ) : isSignUp ? (
                   <>
                     <span>Create Student Account</span>
@@ -262,49 +345,12 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
                   </>
                 ) : (
                   <>
-                    <span>Log In as Student</span>
+                    <span>Sign In</span>
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
               </button>
             </form>
-
-            {/* Quick Demo Options Divider */}
-            <div className="relative my-5 text-center">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-slate-200"></div>
-              </div>
-              <span className="relative bg-white px-3 text-[11px] font-bold text-slate-400 uppercase tracking-widest">
-                Quick Demo Access
-              </span>
-            </div>
-
-            {/* One-Click Student Demo Login */}
-            <div>
-              <button
-                type="button"
-                onClick={handleDemoStudentSignIn}
-                className="w-full p-3.5 rounded-xl border border-emerald-300 bg-emerald-50/80 hover:bg-emerald-100/70 transition-all group flex items-center justify-between cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-emerald-600/10 flex items-center justify-center text-emerald-700">
-                    <GraduationCap className="w-5 h-5" />
-                  </div>
-                  <div className="text-left">
-                    <div className="text-xs font-black text-emerald-900 flex items-center gap-1.5">
-                      Demo Student Account
-                      <BadgeCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    </div>
-                    <p className="text-[11px] text-slate-600">
-                      Rahul Sharma (Demo Preset • B22CS042)
-                    </p>
-                  </div>
-                </div>
-                <span className="text-xs font-bold text-emerald-700 flex items-center gap-1">
-                  Instant Demo <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-                </span>
-              </button>
-            </div>
           </div>
 
           {/* Toggle Sign Up / Sign In footer */}
@@ -351,7 +397,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthSuccess }) => {
             </h2>
 
             <p className="text-xs text-white/80 mt-3 leading-relaxed">
-              Accurate portion controls from daily mess menus, smart canteen store add-ons, and hourly water hydration analytics grounded in ICMR-NIN science.
+              Accurate portion controls from daily mess menus, smart canteen store add-ons, and
+              hourly water hydration analytics grounded in ICMR-NIN science.
             </p>
           </div>
 
